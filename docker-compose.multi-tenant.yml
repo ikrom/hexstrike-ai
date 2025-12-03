@@ -1,0 +1,328 @@
+version: '3.8'
+
+# ============================================================================
+# HexStrike AI - Multi-Tenant Docker Compose Configuration
+# Optimized for running multiple isolated client containers
+# ============================================================================
+
+services:
+  # --------------------------------------------------------------------------
+  # Template service - Not started directly, used by orchestrator
+  # --------------------------------------------------------------------------
+  hexstrike-template:
+    build:
+      context: .
+      dockerfile: Dockerfile.debian
+      args:
+        DEBIAN_FRONTEND: noninteractive
+        INSTALL_MODE: minimal
+        HEXSTRIKE_REPO: https://github.com/0x4m4/hexstrike-ai.git
+        HEXSTRIKE_BRANCH: master
+    image: hexstrike-ai:multi-tenant-minimal
+
+    # Don't start this service automatically
+    profiles: ["template"]
+
+    # Resource limits per client container
+    deploy:
+      resources:
+        limits:
+          cpus: '1.0'           # Max 1 CPU core per client
+          memory: 1G            # Max 1GB RAM per client
+        reservations:
+          cpus: '0.25'          # Min 0.25 CPU
+          memory: 256M          # Min 256MB RAM
+
+    # Security settings
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_RAW              # Required for nmap, masscan
+      - NET_ADMIN            # Required for network scanning
+    read_only: false         # Tools need write access to /tmp
+
+    environment:
+      - HEXSTRIKE_PORT=8888
+      - HEXSTRIKE_HOST=0.0.0.0
+      - PYTHONUNBUFFERED=1
+      - TZ=UTC
+      - INSTALL_MODE=minimal
+
+    volumes:
+      # Shared read-only volumes (common to all clients)
+      - shared-wordlists:/usr/share/wordlists:ro
+      - shared-nuclei-templates:/root/nuclei-templates:ro
+
+      # Client-specific writable volumes (created dynamically)
+      # Format: client-{client_id}-data:/app/data
+      # Format: client-{client_id}-reports:/app/reports
+      # Format: client-{client_id}-logs:/app/logs
+
+    restart: unless-stopped
+
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8888/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+    networks:
+      - hexstrike-network
+
+  # --------------------------------------------------------------------------
+  # Example client containers (created dynamically by orchestrator)
+  # --------------------------------------------------------------------------
+  hexstrike-client-demo:
+    extends: hexstrike-template
+    container_name: hexstrike-client-demo
+    profiles: ["demo"]
+
+    ports:
+      - "8888:8888"  # Dynamically assigned by orchestrator
+
+    environment:
+      - CLIENT_ID=demo
+      - CLIENT_NAME=Demo Client
+
+    volumes:
+      - shared-wordlists:/usr/share/wordlists:ro
+      - shared-nuclei-templates:/root/nuclei-templates:ro
+      - client-demo-data:/app/data
+      - client-demo-reports:/app/reports
+      - client-demo-logs:/app/logs
+
+    labels:
+      - "hexstrike.client.id=demo"
+      - "hexstrike.client.name=Demo Client"
+      - "hexstrike.tenant=true"
+
+  # --------------------------------------------------------------------------
+  # Full variant template (for premium clients)
+  # --------------------------------------------------------------------------
+  hexstrike-template-full:
+    build:
+      context: .
+      dockerfile: Dockerfile.debian
+      args:
+        DEBIAN_FRONTEND: noninteractive
+        INSTALL_MODE: full
+        HEXSTRIKE_REPO: https://github.com/0x4m4/hexstrike-ai.git
+        HEXSTRIKE_BRANCH: master
+    image: hexstrike-ai:multi-tenant-full
+
+    profiles: ["template-full"]
+
+    deploy:
+      resources:
+        limits:
+          cpus: '2.0'           # Premium clients get more resources
+          memory: 2G
+        reservations:
+          cpus: '0.5'
+          memory: 512M
+
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_RAW
+      - NET_ADMIN
+      - SYS_PTRACE           # Required for gdb, debugging tools
+    read_only: false
+
+    environment:
+      - HEXSTRIKE_PORT=8888
+      - HEXSTRIKE_HOST=0.0.0.0
+      - PYTHONUNBUFFERED=1
+      - TZ=UTC
+      - INSTALL_MODE=full
+
+    volumes:
+      - shared-wordlists:/usr/share/wordlists:ro
+      - shared-nuclei-templates:/root/nuclei-templates:ro
+
+    restart: unless-stopped
+
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8888/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+
+    networks:
+      - hexstrike-network
+
+  # --------------------------------------------------------------------------
+  # Shared services (optional)
+  # --------------------------------------------------------------------------
+
+  # Redis for caching (shared by all clients)
+  redis:
+    image: redis:7-alpine
+    container_name: hexstrike-redis
+    profiles: ["shared-services"]
+
+    command: redis-server --maxmemory 512mb --maxmemory-policy allkeys-lru
+
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 512M
+
+    volumes:
+      - redis-data:/data
+
+    networks:
+      - hexstrike-network
+
+    restart: unless-stopped
+
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+
+  # PostgreSQL for client management (optional)
+  postgres:
+    image: postgres:16-alpine
+    container_name: hexstrike-postgres
+    profiles: ["shared-services"]
+
+    environment:
+      - POSTGRES_DB=hexstrike
+      - POSTGRES_USER=hexstrike
+      - POSTGRES_PASSWORD=changeme_secure_password
+
+    deploy:
+      resources:
+        limits:
+          cpus: '1.0'
+          memory: 1G
+
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+
+    networks:
+      - hexstrike-network
+
+    restart: unless-stopped
+
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hexstrike"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+
+  # Nginx reverse proxy (load balancer)
+  nginx:
+    image: nginx:alpine
+    container_name: hexstrike-nginx
+    profiles: ["shared-services"]
+
+    ports:
+      - "80:80"
+      - "443:443"
+
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./ssl:/etc/nginx/ssl:ro
+
+    networks:
+      - hexstrike-network
+
+    depends_on:
+      - redis
+
+    restart: unless-stopped
+
+# ============================================================================
+# Named Volumes
+# ============================================================================
+volumes:
+  # Shared volumes (read-only, common to all clients)
+  shared-wordlists:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ./shared/wordlists
+
+  shared-nuclei-templates:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ./shared/nuclei-templates
+
+  # Example client volumes (created dynamically by orchestrator)
+  client-demo-data:
+    driver: local
+  client-demo-reports:
+    driver: local
+  client-demo-logs:
+    driver: local
+
+  # Shared service volumes
+  redis-data:
+    driver: local
+  postgres-data:
+    driver: local
+
+# ============================================================================
+# Networks
+# ============================================================================
+networks:
+  hexstrike-network:
+    driver: bridge
+    ipam:
+      driver: default
+      config:
+        - subnet: 172.30.0.0/16
+          gateway: 172.30.0.1
+    driver_opts:
+      com.docker.network.bridge.name: hexstrike0
+      com.docker.network.bridge.enable_ip_masquerade: "true"
+
+# ============================================================================
+# Usage Instructions
+# ============================================================================
+#
+# 1. Build base images:
+#    docker-compose -f docker-compose.multi-tenant.yml build hexstrike-template
+#    docker-compose -f docker-compose.multi-tenant.yml build hexstrike-template-full
+#
+# 2. Start shared services (optional):
+#    docker-compose -f docker-compose.multi-tenant.yml --profile shared-services up -d
+#
+# 3. Use orchestrator script to manage client containers:
+#    python3 orchestrator.py create-client --client-id=client1 --plan=minimal
+#    python3 orchestrator.py list-clients
+#    python3 orchestrator.py stop-client --client-id=client1
+#    python3 orchestrator.py remove-client --client-id=client1
+#
+# 4. Monitor resource usage:
+#    docker stats
+#    docker-compose -f docker-compose.multi-tenant.yml ps
+#
+# 5. View client logs:
+#    docker logs hexstrike-client-{client_id}
+#

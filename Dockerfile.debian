@@ -1,0 +1,345 @@
+# HexStrike AI - Optimized Debian Dockerfile
+# Multi-tenant optimized: <1GB image, fast startup, production-ready
+# Fixes package availability issues by using pip/git/cargo/go sources
+
+ARG INSTALL_MODE=minimal
+ARG HEXSTRIKE_REPO=https://github.com/0x4m4/hexstrike-ai.git
+ARG HEXSTRIKE_BRANCH=master
+
+# ============================================================================
+# Stage 1: Builder - Clone repo and compile tools
+# ============================================================================
+FROM python:3.11-slim AS builder
+
+ARG DEBIAN_FRONTEND=noninteractive
+ARG PIP_NO_CACHE_DIR=1
+ARG PIP_DISABLE_PIP_VERSION_CHECK=1
+ARG HEXSTRIKE_REPO
+ARG HEXSTRIKE_BRANCH
+
+# Install build dependencies
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    cmake \
+    gcc \
+    g++ \
+    git \
+    wget \
+    curl \
+    libffi-dev \
+    libssl-dev \
+    pkg-config \
+    ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+# Clone HexStrike repository
+WORKDIR /build
+RUN echo "Cloning HexStrike from: ${HEXSTRIKE_REPO} (branch: ${HEXSTRIKE_BRANCH})" && \
+    git clone --depth 1 --branch ${HEXSTRIKE_BRANCH} ${HEXSTRIKE_REPO} hexstrike && \
+    cd hexstrike && \
+    git log -1 --format="Commit: %H%nAuthor: %an%nDate: %ad%nMessage: %s"
+
+# Create virtual environment
+RUN python3 -m venv /opt/venv
+ENV PATH="/opt/venv/bin:$PATH"
+
+# Install Python dependencies
+WORKDIR /build/hexstrike
+RUN pip3 install --no-cache-dir --upgrade pip setuptools wheel && \
+    pip3 install --no-cache-dir 'unicorn>=2.1.0,!=2.1.3,!=2.1.4' && \
+    pip3 install --no-cache-dir \
+    'flask>=2.3.0,<4.0.0' \
+    'requests>=2.31.0,<3.0.0' \
+    'psutil>=5.9.0,<6.0.0' \
+    'fastmcp>=0.2.0,<1.0.0' \
+    'beautifulsoup4>=4.12.0,<5.0.0' \
+    'selenium>=4.15.0,<5.0.0' \
+    'webdriver-manager>=4.0.0,<5.0.0' \
+    'aiohttp>=3.8.0,<4.0.0' \
+    'mitmproxy>=9.0.0,<11.0.0' \
+    'angr>=9.2.0,<10.0.0' \
+    'bcrypt==4.0.1' && \
+    pip3 install --no-cache-dir --no-deps 'pwntools>=4.10.0,<5.0.0' && \
+    pip3 install --no-cache-dir \
+    'paramiko>=1.15.2' \
+    'mako>=1.0.0' \
+    'pyelftools>=0.29' \
+    'capstone>=3.0.5rc2' \
+    'ropgadget>=5.3' \
+    'pyserial>=2.7' \
+    'pygments>=2.0' \
+    'pysocks' \
+    'python-dateutil' \
+    'intervaltree>=3.0' \
+    'rpyc' \
+    'colored_traceback' \
+    'unix-ar'
+
+# ============================================================================
+# Stage 2: Go/Rust Tools Builder
+# ============================================================================
+FROM golang:1.24-bookworm AS go-builder
+
+ENV GOPATH=/go
+ENV PATH=$PATH:$GOPATH/bin
+
+# Install Go-based security tools
+RUN go install -v github.com/projectdiscovery/subfinder/v2/cmd/subfinder@latest && \
+    go install -v github.com/projectdiscovery/nuclei/v3/cmd/nuclei@latest && \
+    go install -v github.com/projectdiscovery/httpx/cmd/httpx@latest && \
+    go install -v github.com/projectdiscovery/katana/cmd/katana@latest && \
+    go install -v github.com/projectdiscovery/naabu/v2/cmd/naabu@latest && \
+    go install -v github.com/ffuf/ffuf/v2@latest && \
+    go install -v github.com/tomnomnom/gf@latest && \
+    go install -v github.com/tomnomnom/assetfinder@latest && \
+    go install -v github.com/tomnomnom/waybackurls@latest && \
+    go install -v github.com/tomnomnom/httprobe@latest && \
+    go install -v github.com/tomnomnom/anew@latest && \
+    go install -v github.com/lc/gau/v2/cmd/gau@latest
+
+# Install Rust and Rust-based tools
+FROM rust:1.82-slim-bookworm AS rust-builder
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    pkg-config \
+    libssl-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN cargo install rustscan && \
+    cargo install feroxbuster
+
+# ============================================================================
+# Stage 3: Minimal Runtime - Essential tools only
+# ============================================================================
+FROM python:3.11-slim AS runtime-minimal
+
+LABEL maintainer="HexStrike AI Team"
+LABEL version="6.0"
+LABEL description="HexStrike AI - Optimized Multi-Tenant (Minimal)"
+LABEL variant="minimal"
+LABEL source="debian-optimized"
+
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    HEXSTRIKE_PORT=8888 \
+    HEXSTRIKE_HOST=0.0.0.0 \
+    PATH="/opt/venv/bin:$PATH" \
+    DEBIAN_FRONTEND=noninteractive \
+    INSTALL_MODE=minimal
+
+# Install minimal runtime dependencies + available tools
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    curl \
+    wget \
+    git \
+    chromium \
+    chromium-driver \
+    nmap \
+    netcat-openbsd \
+    dnsutils \
+    bind9-dnsutils \
+    iputils-ping \
+    iproute2 \
+    openssl \
+    procps \
+    && rm -rf /var/lib/apt/lists/* \
+    && apt-get clean
+
+# Copy virtual environment from builder
+COPY --from=builder /opt/venv /opt/venv
+
+# Copy application files
+COPY --from=builder /build/hexstrike/*.py /app/
+COPY --from=builder /build/hexstrike/requirements.txt /app/
+
+# Copy Go tools
+COPY --from=go-builder /go/bin/* /usr/local/bin/
+
+# Copy Rust tools
+COPY --from=rust-builder /usr/local/cargo/bin/rustscan /usr/local/bin/
+COPY --from=rust-builder /usr/local/cargo/bin/feroxbuster /usr/local/bin/
+
+# Install Python-based security tools (not available in Debian repos)
+RUN pip3 install --no-cache-dir \
+    sqlmap-fork \
+    wpscan-cli \
+    nikto \
+    impacket \
+    shodan \
+    censys
+
+# Create non-root user
+RUN groupadd -r hexstrike && \
+    useradd -r -g hexstrike -s /bin/bash -m -d /home/hexstrike hexstrike
+
+# Create directories
+RUN mkdir -p /app/logs /app/data /app/reports /tmp/hexstrike_envs && \
+    chown -R hexstrike:hexstrike /app /tmp/hexstrike_envs && \
+    chmod 755 /app && \
+    chmod 644 /app/*.py && \
+    chmod 755 /app/hexstrike_server.py /app/hexstrike_mcp.py
+
+WORKDIR /app
+USER hexstrike
+
+HEALTHCHECK --interval=30s --timeout=10s --start-period=40s --retries=3 \
+    CMD curl -f http://localhost:${HEXSTRIKE_PORT}/health || exit 1
+
+EXPOSE 8888
+VOLUME ["/app/data", "/app/reports", "/app/logs"]
+
+ENV CHROME_BIN=/usr/bin/chromium \
+    CHROMEDRIVER_PATH=/usr/bin/chromedriver \
+    DISPLAY=:99
+
+CMD ["python3", "hexstrike_server.py"]
+
+# ============================================================================
+# Stage 4: Full Runtime - Comprehensive tools
+# ============================================================================
+FROM runtime-minimal AS runtime-full
+
+USER root
+
+LABEL variant="full"
+ENV INSTALL_MODE=full
+
+# Install additional APT-available tools
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    masscan \
+    traceroute \
+    whois \
+    fierce \
+    dnsenum \
+    smbmap \
+    nbtscan \
+    arp-scan \
+    netdiscover \
+    gobuster \
+    dirb \
+    dirsearch \
+    whatweb \
+    wafw00f \
+    wfuzz \
+    hydra \
+    john \
+    medusa \
+    hashcat \
+    gdb \
+    binwalk \
+    strace \
+    ltrace \
+    bsdextrautils \
+    xxd \
+    file \
+    foremost \
+    scalpel \
+    steghide \
+    exiftool \
+    testdisk \
+    ruby \
+    ruby-dev \
+    perl \
+    php \
+    make \
+    cmake \
+    autoconf \
+    automake \
+    libtool \
+    unzip \
+    zip \
+    p7zip-full \
+    jq \
+    vim \
+    nano \
+    && rm -rf /var/lib/apt/lists/* \
+    && apt-get clean
+
+# Install additional Python security tools
+RUN pip3 install --no-cache-dir \
+    crackmapexec \
+    bloodhound \
+    git-dumper \
+    photon \
+    arjun \
+    paramspider \
+    xsstrike \
+    subjack \
+    s3scanner \
+    cloudsploit \
+    truffleHog \
+    prowler-cloud \
+    scout-suite \
+    checkov \
+    terrascan
+
+# Install Ruby tools
+RUN gem install wpscan bundler --no-document
+
+# Download and install tools not available via package managers
+WORKDIR /opt/tools
+
+# Amass
+RUN wget -q https://github.com/owasp-amass/amass/releases/download/v4.2.0/amass_Linux_amd64.zip && \
+    unzip -q amass_Linux_amd64.zip && \
+    mv amass_Linux_amd64/amass /usr/local/bin/ && \
+    rm -rf amass_Linux_amd64*
+
+# Aquatone
+RUN wget -q https://github.com/michenriksen/aquatone/releases/download/v1.7.0/aquatone_linux_amd64_1.7.0.zip && \
+    unzip -q aquatone_linux_amd64_1.7.0.zip && \
+    mv aquatone /usr/local/bin/ && \
+    rm -f aquatone_linux_amd64_1.7.0.zip LICENSE.txt README.md
+
+# Radare2 (build from source - not in Debian Trixie)
+RUN git clone --depth 1 https://github.com/radareorg/radare2 && \
+    cd radare2 && \
+    sys/install.sh && \
+    cd .. && \
+    rm -rf radare2
+
+# Update nuclei templates
+RUN nuclei -update-templates 2>/dev/null || true
+
+# Verify critical tools
+RUN echo "Verifying tool installation..." && \
+    which nmap && \
+    which masscan && \
+    which gobuster && \
+    which nuclei && \
+    which subfinder && \
+    which httpx && \
+    which rustscan && \
+    which feroxbuster && \
+    which sqlmap && \
+    which hydra && \
+    which john && \
+    which hashcat && \
+    which gdb && \
+    which radare2 && \
+    echo "All critical tools verified!"
+
+WORKDIR /app
+RUN chown -R hexstrike:hexstrike /app /opt/tools
+
+USER hexstrike
+
+# ============================================================================
+# Final Stage Selection
+# ============================================================================
+FROM runtime-${INSTALL_MODE} AS final
+
+ARG HEXSTRIKE_REPO
+ARG HEXSTRIKE_BRANCH
+
+RUN echo "HexStrike AI - Optimized Multi-Tenant" && \
+    echo "=====================================" && \
+    echo "Version: 6.0" && \
+    echo "Variant: ${INSTALL_MODE}" && \
+    echo "Base: Debian Bookworm (Python 3.11)" && \
+    echo "Python: $(python3 --version)" && \
+    echo "Source: ${HEXSTRIKE_REPO}" && \
+    echo "Branch: ${HEXSTRIKE_BRANCH}" && \
+    echo "Optimized: Multi-tenant deployment" && \
+    echo "====================================="

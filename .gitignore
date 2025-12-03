@@ -1,0 +1,82 @@
+# HexStrike AI - Public Repo .gitignore
+
+# Environment variables (NEVER commit API keys!)
+.env
+.env.local
+.env.*.local
+*.env
+
+# Docker
+docker-compose.override.yml
+.docker/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+venv/
+env/
+ENV/
+hexstrike-env/
+
+# Logs
+*.log
+logs/
+hexstrike.log
+telegram-bot.log
+web-next.log
+
+# Data directories
+data/
+reports/
+backups/
+*.sqlite
+*.db
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+
+# Temporary files
+tmp/
+temp/
+*.tmp
+*.bak
+*.backup
+
+# Secrets and credentials
+*secret*
+*credential*
+*password*
+*.key
+*.pem
+*.crt
+*.p12
+
+# Docker build cache
+.buildx-cache/
+
+# OS
+Thumbs.db
